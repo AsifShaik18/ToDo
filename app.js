@@ -91,23 +91,9 @@ const QUADS = [
   { id: 'quick', name: 'Quick Wins', desc: 'Small things. Batch them and clear the deck.', color: 'var(--c-aqua)' },
   { id: 'someday', name: 'Someday / Ideas', desc: 'Parked ideas and nice-to-haves.', color: 'var(--c-violet)' },
 ];
-const LEARN_TYPES = ['course', 'paper', 'article', 'book', 'podcast', 'video'];
+const LEARN_TYPES = ['course', 'paper', 'article', 'book', 'podcast', 'video', 'practice'];
 
-function defaultRoutine() {
-  const all = [0, 1, 2, 3, 4, 5, 6];
-  const wk = [0, 1, 2, 3, 4];
-  return [
-    { id: uid(), title: 'Park / Exercise', area: 'health', start: '06:30', end: '07:00', days: all, note: 'Brisk walk' },
-    { id: uid(), title: 'Research paper / Course', area: 'learn', start: '07:30', end: '08:50', days: all, note: '' },
-    { id: uid(), title: 'Badminton', area: 'health', start: '09:00', end: '10:30', days: all, note: '' },
-    { id: uid(), title: 'Plan office work', area: 'office', start: '11:00', end: '12:00', days: wk, note: 'Decide the top 3 for today' },
-    { id: uid(), title: 'Go to office', area: 'office', start: '13:00', end: '14:00', days: wk, note: 'Commute' },
-    { id: uid(), title: 'Office work', area: 'office', start: '14:00', end: '18:00', days: wk, note: '' },
-    { id: uid(), title: 'Research paper / Jira', area: 'learn', start: '19:30', end: '21:20', days: all, note: '' },
-    { id: uid(), title: 'Syncs', area: 'sync', start: '21:30', end: '23:00', days: all, note: '' },
-    { id: uid(), title: 'Substack / LinkedIn / Podcast', area: 'content', start: '23:00', end: '24:00', days: all, note: '' },
-  ];
-}
+function defaultRoutine() { return planRoutine(); }
 
 function defaultState() {
   const now = Date.now();
@@ -177,7 +163,7 @@ const areaName = id => areaById(id).name;
 function routineBlocksFor(key) {
   const w = dow(parseKey(key));
   return S.routine.filter(r => (r.days || []).includes(w)).map(r => ({
-    id: uid(), title: r.title, area: r.area, start: toMin(r.start), end: toMin(r.end), done: false, note: r.note || '', rid: r.id,
+    id: uid(), title: r.title, area: r.area, lane: r.lane || null, slot: r.slot || null, start: toMin(r.start), end: toMin(r.end), done: false, note: r.note || '', rid: r.id,
   }));
 }
 function getDay(key, create = true) {
@@ -222,14 +208,14 @@ function tasksDoneIn(keys) {
   return S.tasks.filter(t => t.done && t.doneAt && set.has(dateKey(new Date(t.doneAt)))).length;
 }
 const taskOrder = t => t.order ?? t.createdAt;
-function quadList(q, includeDone = true) {
-  return S.tasks.filter(t => t.q === q && (includeDone || !t.done)).sort((a, b) => (a.done - b.done) || (taskOrder(a) - taskOrder(b)));
+function quadList(q, includeDone = true, lane) {
+  return S.tasks.filter(t => t.q === q && (includeDone || !t.done) && (lane === undefined || t.lane === lane)).sort((a, b) => (a.done - b.done) || (taskOrder(a) - taskOrder(b)));
 }
 // Place task t at visible position `index` inside quadrant q and renumber that quadrant.
 function moveTask(t, q, index) {
-  const visible = quadList(q, UI.showDone).filter(x => x !== t);
+  const visible = quadList(q, UI.showDone, t.lane).filter(x => x !== t);
   index = clamp(index, 0, visible.length); visible.splice(index, 0, t); t.q = q;
-  const hidden = quadList(q).filter(x => x !== t && !visible.includes(x));
+  const hidden = quadList(q, true, t.lane).filter(x => x !== t && !visible.includes(x));
   [...visible, ...hidden].forEach((x, i) => x.order = i);
   save(); render();
 }
@@ -281,7 +267,7 @@ const Timer = {
     save(); render(); startTick();
   },
   pause() { const t = S.timer; if (!t || t.pausedAt) return; t.elapsedBefore += Date.now() - t.startedAt; t.pausedAt = Date.now(); save(); render(); },
-  resume() { const t = S.timer; if (!t || !t.pausedAt) return; t.startedAt = Date.now(); t.pausedAt = null; save(); render(); startTick(); },
+  resume() { const t = S.timer; if (!t || !t.pausedAt) return; t.startedAt = Date.now(); t.pausedAt = null; t.queued = false; save(); render(); startTick(); },
   extend(min) { const t = S.timer; if (!t) return; t.minutes += min; save(); render(); },
   // Lost the thread? Put the clock back to the full length for the same task. Partial time is discarded, not logged.
   restart() {
@@ -295,7 +281,7 @@ const Timer = {
   stop({ silent = false } = {}) {
     const t = S.timer; if (!t) return;
     const ms = Math.min(this.elapsedMs(t), t.minutes * 60000);
-    if (ms >= 30000) S.sessions.push({ id: uid(), kind: t.kind, refId: t.id, title: t.title, area: t.area, mode: t.mode, start: t.beganAt, end: Date.now(), mins: Math.round(ms / 6000) / 10 });
+    if (ms >= 30000) S.sessions.push({ id: uid(), kind: t.kind, refId: t.id, title: t.title, area: t.area, lane: laneOfRef(t.kind, t.id), mode: t.mode, start: t.beganAt, end: Date.now(), mins: Math.round(ms / 6000) / 10 });
     S.timer = null; document.title = 'DayOS';
     save(); if (!silent) render();
   },
@@ -306,13 +292,23 @@ const Timer = {
     this.stop({ silent: true });
     beep();
     if (t.mode === 'focus') {
-      notify(`Focus block done. Take a ${S.settings.breakMin}-minute break.`);
-      S.timer = { ...ref, mode: 'break', minutes: S.settings.breakMin, startedAt: Date.now(), beganAt: Date.now(), pausedAt: S.settings.autoBreak ? null : Date.now(), elapsedBefore: 0 };
+      notify(`Focus block done. Take a ${S.settings.breakMin}-minute break, or skip it and keep going.`);
+      S.timer = { ...ref, mode: 'break', minutes: S.settings.breakMin, startedAt: Date.now(), beganAt: Date.now(), pausedAt: S.settings.autoBreak ? null : Date.now(), elapsedBefore: 0, queued: !S.settings.autoBreak };
     } else {
       notify('Break over. Ready for the next focus block.');
-      S.timer = { ...ref, mode: 'focus', minutes: S.settings.focusMin, startedAt: Date.now(), beganAt: Date.now(), pausedAt: Date.now(), elapsedBefore: 0 };
+      const r = refOf(ref.kind, ref.id);
+      S.timer = { ...ref, mode: 'focus', minutes: (r && r.estimate) || S.settings.focusMin, startedAt: Date.now(), beganAt: Date.now(), pausedAt: Date.now(), elapsedBefore: 0, queued: true };
     }
     save(); render();
+  },
+  // No break needed: drop the break and start the next focus block on the same task right away.
+  skipBreak() {
+    const t = S.timer; if (!t || t.mode !== 'break') return;
+    const ref = { kind: t.kind, id: t.id, title: t.title, area: t.area };
+    this.stop({ silent: true });
+    const r = refOf(ref.kind, ref.id);
+    S.timer = { ...ref, mode: 'focus', minutes: (r && r.estimate) || S.settings.focusMin, startedAt: Date.now(), beganAt: Date.now(), pausedAt: null, elapsedBefore: 0 };
+    save(); render(); startTick(); toast('Break skipped · focus block started');
   },
   skip() { const t = S.timer; if (!t) return; t.minutes = Math.max(0.5, this.elapsedMs(t) / 60000); this.complete(); },
   tick() { const t = S.timer; if (!t) { clearInterval(tickTimer); tickTimer = null; return; } if (!t.pausedAt && this.remainingMs(t) <= 0) { this.complete(); return; } updateTimerDisplays(); },
@@ -474,32 +470,43 @@ function confirmModal(title, text, { word, label = 'Confirm', danger = true } = 
 /* ---------------- Rendering: shell ---------------- */
 const VIEWS = [
   { id: 'today', name: 'Today', sub: 'Plan & track the day', icon: 'today', badge: () => { const s = dayStats(todayKey()); return s ? `${s.doneCount}/${s.count}` : ''; } },
-  { id: 'routine', name: 'My Routine', sub: 'Daily schedule template', icon: 'routine', badge: () => `${S.routine.length}` },
-  { id: 'board', name: 'Focus Board', sub: 'Priorities in 4 blocks', icon: 'board', badge: () => { const n = S.tasks.filter(t => !t.done && t.q === 'vital').length; return n ? `${n} vital` : ''; } },
+  { id: 'roadmap', name: 'Roadmap', sub: '16-week mentor plan', icon: 'roadmap', badge: () => { const n = weekNoOf(todayKey()); return n >= 1 && n <= RM_WEEKS ? `Wk ${n}` : ''; } },
+  { id: 'board', name: 'Focus Board', sub: 'Tracks × 4 priority blocks', icon: 'board', badge: () => { const n = S.tasks.filter(t => !t.done && t.q === 'vital').length; return n ? `${n} vital` : ''; } },
   { id: 'timer', name: 'Timer', sub: 'Focus & break cycles', icon: 'timer', badge: () => S.timer ? `<span data-timer-display>${fmtClock(Timer.remainingMs())}</span>` : '' },
-  { id: 'learn', name: 'Learning', sub: 'Courses, papers, articles', icon: 'learn', badge: () => { const n = S.learning.filter(l => l.status === 'active').length; return n ? `${n} active` : ''; } },
-  { id: 'stats', name: 'Analytics', sub: 'Day · week · month', icon: 'stats', badge: () => '' },
+  { id: 'learn', name: 'Learning', sub: 'Courses, papers, books', icon: 'learn', badge: () => { const n = S.learning.filter(l => l.status === 'active').length; return n ? `${n} active` : ''; } },
+  { id: 'stats', name: 'Analytics', sub: 'Insights · month sheet', icon: 'stats', badge: () => '' },
   { id: 'settings', name: 'Settings', sub: 'Security, areas, data', icon: 'settings', badge: () => '' },
 ];
 function renderNav() {
-  $('#nav').innerHTML = VIEWS.map(v => `<button class="nav-item ${UI.view === v.id ? 'active' : ''}" data-view="${v.id}">
-    <span class="ic">${ICONS[v.icon]}</span><span><span class="nm">${v.name}</span><span class="sub">${v.sub}</span></span><span class="badge" ${v.badge() ? '' : 'hidden'}>${v.badge()}</span></button>`).join('');
-  $$('#nav .nav-item').forEach(b => b.onclick = () => { UI.view = b.dataset.view; render(); });
+  UI.xp = xpStats();
+  const active = UI.view === 'routine' ? 'today' : UI.view;
+  $('#nav').innerHTML = VIEWS.map(v => `<button class="nav-item ${active === v.id ? 'active' : ''}" data-view="${v.id}">
+    <span class="ic">${ICONS[v.icon]}</span><span><span class="nm">${v.name}</span><span class="sub">${v.sub}</span></span><span class="badge" ${v.badge() ? '' : 'hidden'}>${v.badge()}</span></button>${v.id === 'board' && UI.view === 'board' ? boardSubNav() : ''}`).join('');
+  $$('#nav .nav-item').forEach(b => b.onclick = () => { UI.view = b.dataset.view; if (UI.view === 'board') UI.lane = null; if (UI.view === 'roadmap') UI.rmWeek = null; render(); });
+  $$('#nav [data-lane-nav]').forEach(b => b.onclick = () => { UI.view = 'board'; UI.lane = b.dataset.laneNav || null; render(); });
   $('#brandDate').textContent = fmtLong(new Date());
   const s = dayStats(todayKey()); const t = S.timer;
   if (t) {
-    $('#sideStat').innerHTML = `<div class="lbl">${t.mode === 'focus' ? '● Focus' : '○ Break'}${t.pausedAt ? ' · paused' : ''}</div><div class="val" data-timer-display>${fmtClock(Timer.remainingMs(t))}</div>
+    const qBreak = t.mode === 'break' && t.queued;
+    const label = qBreak ? '✓ Focus block done' : (t.mode === 'focus' ? '● Focus' : '○ Break') + (t.pausedAt ? ' · paused' : '');
+    const btns = t.mode === 'break'
+      ? `<button class="btn sm" id="sideToggle">${t.pausedAt ? 'Break' : 'Pause'}</button><button class="btn sm" id="sideSkip" title="Skip the break and start the next focus block">Skip break</button><button class="btn sm" id="sideStop">Stop</button>`
+      : `<button class="btn sm" id="sideToggle">${t.pausedAt ? 'Start' : 'Pause'}</button><button class="btn sm" id="sideRestart" title="Restart from the full length">↺</button><button class="btn sm" id="sideStop">Stop</button>`;
+    $('#sideStat').innerHTML = `<div class="lbl">${label}</div><div class="val" data-timer-display>${fmtClock(Timer.remainingMs(t))}</div>
       <div class="small muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.title)}</div>
-      <div class="side-foot" style="margin-top:10px"><button class="btn sm" id="sideToggle">${t.pausedAt ? 'Start' : 'Pause'}</button><button class="btn sm" id="sideRestart" title="Restart from the full length">↺</button><button class="btn sm" id="sideStop">Stop</button></div>`;
+      <div class="side-foot" style="margin-top:10px">${btns}</div>`;
     $('#sideToggle').onclick = () => t.pausedAt ? Timer.resume() : Timer.pause();
-    $('#sideRestart').onclick = () => Timer.restart();
+    $('#sideRestart')?.addEventListener('click', () => Timer.restart());
+    $('#sideSkip')?.addEventListener('click', () => Timer.skipBreak());
     $('#sideStop').onclick = () => { Timer.stop(); toast('Session logged'); };
   } else {
-    const f = focusMins(sessionsIn([todayKey()]));
-    $('#sideStat').innerHTML = `<div class="lbl">Today</div><div class="val">${s ? s.rate + '%' : '—'}</div>
-      <div class="small muted">${s ? `${s.doneCount} of ${s.count} blocks · ${fmtHrs(s.done)} / ${fmtHrs(s.planned)}` : 'Nothing planned yet'}</div>
-      <div class="meter"><i style="width:${s ? s.rate : 0}%"></i></div>
-      <div class="small muted" style="margin-top:8px">🔥 ${streak()} day streak · ⏱ ${fmtDur(Math.round(f))} focus</div>`;
+    const f = focusMins(sessionsIn([todayKey()])), lv = levelOf(UI.xp.total);
+    const items = dayItems(todayKey()), dn = items.filter(i => isDone(i.id)).length;
+    $('#sideStat').innerHTML = `<div class="lbl">Level ${lv.L} · ${titleOf(lv.L)}</div><div class="val">${lv.xp.toLocaleString()} <small>XP</small></div>
+      <div class="meter"><i style="width:${Math.round(lv.p * 100)}%"></i></div>
+      <div class="small muted" style="margin-top:6px">${Math.round(lv.hi - UI.xp.total).toLocaleString()} XP to level ${lv.L + 1}</div>
+      <div class="small muted" style="margin-top:6px">Today: ${items.length ? `${dn}/${items.length} plan items · ` : ''}${s ? s.rate : 0}% blocks</div>
+      <div class="small muted">🔥 ${streak()} day streak · ⏱ ${fmtDur(Math.round(f))} focus</div>`;
   }
 }
 function render() {
@@ -509,7 +516,7 @@ function render() {
   UI.prevView = UI.view; UI.prevDate = UI.date; UI.scrollToNow = changed;
   renderNav();
   const v = $('#view');
-  ({ today: renderToday, routine: renderRoutine, board: renderBoard, timer: renderTimer, learn: renderLearn, stats: renderStats, settings: renderSettings })[UI.view](v);
+  ({ today: renderToday, roadmap: renderRoadmap, routine: renderRoutine, board: renderBoard, timer: renderTimer, learn: renderLearn, stats: renderStats, settings: renderSettings })[UI.view](v);
   bindTimerButtons(v);
   if (changed) $('.main').scrollTop = 0;
 }
@@ -525,10 +532,11 @@ function renderToday(v) {
   const vital = S.tasks.filter(t => !t.done && (t.q === 'vital' || t.due === key)).sort((a, b) => (a.q === 'vital' ? 0 : 1) - (b.q === 'vital' ? 0 : 1) || taskOrder(a) - taskOrder(b)).slice(0, 8);
   v.innerHTML = `
     <div class="view-head">
-      <div><h1>${isToday ? 'Today' : key < todayKey() ? 'Looking back' : 'Planning ahead'}</h1><p class="sub">${fmtLong(date)}${S.settings.name ? ` · ${esc(S.settings.name)}` : ''}</p></div>
+      <div><h1>${isToday ? 'Today' : key < todayKey() ? 'Looking back' : 'Planning ahead'}</h1><p class="sub">${dayTypeChip(date)}${S.settings.name ? ` · ${esc(S.settings.name)}` : ''}</p></div>
       <div class="actions">
         <div class="datebar"><button class="btn icon" id="prevDay">${ICONS.left}</button><span class="date">${fmtLong(date)}</span><button class="btn icon" id="nextDay">${ICONS.right}</button>${isToday ? '' : '<button class="btn sm" id="goToday">Today</button>'}</div>
-        <button class="btn" id="applyRoutine">Apply routine</button>
+        <button class="btn" id="editTemplates">Templates</button>
+        <button class="btn" id="applyRoutine">Apply template</button>
         <button class="btn primary" id="addBlock">${ICONS.plus} Block</button>
       </div>
     </div>
@@ -538,6 +546,7 @@ function renderToday(v) {
         <p class="small muted" style="margin-top:8px">Drag a block to move it, drag its bottom edge to resize, click to edit, double-click empty space to add. Drag activities from the right panel onto the timeline.</p>
       </div>
       <div style="display:flex;flex-direction:column;gap:14px">
+        ${missionCardHtml(key)}
         <div class="card">
           <div class="card-head"><h3>Day summary</h3><span class="chip">${s ? s.rate + '%' : '0%'}</span></div>
           ${s ? `<div class="progress"><i style="width:${s.rate}%"></i></div>
@@ -548,7 +557,7 @@ function renderToday(v) {
         </div>
         <div class="card">
           <div class="card-head"><h3>Focus today</h3><button class="btn ghost sm" id="goBoard">Board →</button></div>
-          <div class="focus-list">${vital.length ? vital.map(t => `<div class="focus-item ${t.done ? 'done' : ''}" draggable="true" data-task="${t.id}"><input type="checkbox" data-ft="${t.id}"><span class="t">${esc(t.title)}</span><span class="chip"><span class="dot" style="--c:${areaColor(t.area)}"></span>${esc(areaName(t.area))}</span></div>`).join('') : '<div class="empty">No vital tasks open. Nice.</div>'}</div>
+          <div class="focus-list">${vital.length ? vital.map(t => `<div class="focus-item ${t.done ? 'done' : ''}" draggable="true" data-task="${t.id}"><input type="checkbox" data-ft="${t.id}"><span class="t">${esc(t.title)}</span><span class="chip"><span class="dot" style="--c:${laneColor(t.lane)}"></span>${esc(laneName(t.lane))}</span></div>`).join('') : '<div class="empty">No vital tasks open. Nice.</div>'}</div>
           <p class="small muted" style="margin-top:8px">Tip: drag a task onto the timeline to schedule it.</p>
         </div>
         <div class="card">
@@ -569,8 +578,8 @@ function renderToday(v) {
   $('#addBlock').onclick = () => editBlock(key, null, { start: nextFreeSlot(day, 60), dur: 60 });
   $('#applyRoutine').onclick = async () => {
     const fresh = routineBlocksFor(key);
-    if (!fresh.length) return toast('Your routine has no blocks for this weekday');
-    if (day.blocks.length && !(await confirmModal('Apply routine', 'Add routine blocks that are not already on this day? Existing blocks are kept.', { label: 'Apply', danger: false }))) return;
+    if (!fresh.length) return toast('Your templates have no blocks for this day');
+    if (day.blocks.length && !(await confirmModal('Apply template', 'Add template blocks that are not already on this day? Existing blocks are kept.', { label: 'Apply', danger: false }))) return;
     const have = new Set(day.blocks.map(b => b.rid).filter(Boolean));
     const add = fresh.filter(b => !have.has(b.rid));
     day.blocks.push(...add); save(); render(); toast(`${add.length} block${add.length === 1 ? '' : 's'} added`);
@@ -589,6 +598,8 @@ function renderToday(v) {
   $$('.focus-item', v).forEach(p => p.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', 'task:' + p.dataset.task); }));
 
   renderTimeline(key);
+  bindMission(v);
+  $('#editTemplates').onclick = () => { UI.view = 'routine'; render(); };
 }
 function nextFreeSlot(day, dur) {
   const dayStart = S.settings.dayStart * 60, dayEnd = S.settings.dayEnd * 60;
@@ -655,11 +666,12 @@ function renderTimeline(key) {
   tl.innerHTML = html;
   const wrap = $('#tlBlocks');
   const pos = layoutLanes(day.blocks);
+  const rmMap = dayItemMap(key);
   wrap.innerHTML = day.blocks.map(b => {
     const p = pos[b.id]; const dur = b.end - b.start;
     return `<div class="block ${b.done ? 'done' : ''} ${dur < 35 ? 'short' : ''}" data-id="${b.id}" style="--c:${areaColor(b.area)};top:${y(b.start)}px;height:${Math.max(18, dur * PPM - 2)}px;left:calc(${(100 / p.n) * p.lane}% + ${p.lane ? 3 : 0}px);width:calc(${100 / p.n}% - ${p.n > 1 ? 3 : 0}px)">
       <div class="row"><input type="checkbox" class="ck" ${b.done ? 'checked' : ''} title="Mark done"><span class="t">${esc(b.title)}</span><span class="tm">${fmt12(b.start)} – ${fmt12(b.end)}</span></div>
-      ${b.note ? `<div class="nt">${esc(b.note)}</div>` : `<div class="nt muted">${esc(areaName(b.area))} · ${fmtDur(dur)}</div>`}
+      ${blockNoteHtml(b, rmMap, dur)}
       <div class="rs"></div></div>`;
   }).join('');
 
@@ -678,7 +690,7 @@ function renderTimeline(key) {
   // interactions
   $$('.block', wrap).forEach(el => {
     const b = day.blocks.find(x => x.id === el.dataset.id);
-    $('.ck', el).addEventListener('change', e => { b.done = e.target.checked; save(); render(); });
+    $('.ck', el).addEventListener('change', e => { b.done = e.target.checked; if (b.slot) syncItemFromBlock(key, b.slot, b.done); save(); render(); });
     $('.ck', el).addEventListener('pointerdown', e => e.stopPropagation());
     let mode = null, startY = 0, orig = null, moved = false;
     const down = (e, m) => { if (e.button !== 0) return; mode = m; startY = e.clientY; orig = { s: b.start, e: b.end }; moved = false; el.setPointerCapture(e.pointerId); e.preventDefault(); };
@@ -716,138 +728,6 @@ function renderTimeline(key) {
   });
 }
 
-/* ---------------- Routine view ---------------- */
-function renderRoutine(v) {
-  const items = [...S.routine].sort((a, b) => toMin(a.start) - toMin(b.start));
-  const total = items.reduce((n, r) => n + (toMin(r.end) - toMin(r.start)), 0);
-  v.innerHTML = `
-    <div class="view-head">
-      <div><h1>My Routine</h1><p class="sub">Your default day. New days are created from this template automatically.</p></div>
-      <div class="actions"><button class="btn" id="resetRoutine">Reset to my default</button><button class="btn" id="applyToday">Apply to today</button><button class="btn primary" id="addRoutine">${ICONS.plus} Routine block</button></div>
-    </div>
-    <div class="tiles">
-      <div class="tile"><div class="lbl">Blocks</div><div class="val">${items.length}</div></div>
-      <div class="tile"><div class="lbl">Planned per day</div><div class="val">${fmtHrs(total)}</div><div class="delta">on a full day</div></div>
-      ${S.areas.map(a => { const m = items.filter(r => r.area === a.id).reduce((n, r) => n + toMin(r.end) - toMin(r.start), 0); return m ? `<div class="tile"><div class="lbl"><span class="chip"><span class="dot" style="--c:${areaColor(a.id)}"></span>${esc(a.name)}</span></div><div class="val">${fmtHrs(m)}</div></div>` : ''; }).join('')}
-    </div>
-    <div class="routine-list">${items.length ? items.map(r => `
-      <div class="routine-item" data-id="${r.id}" style="--c:${areaColor(r.area)}">
-        <span class="grip">${ICONS.grip}</span>
-        <div class="tm">${fmt12(toMin(r.start))} – ${fmt12(toMin(r.end))}<small>${fmtDur(toMin(r.end) - toMin(r.start))}</small></div>
-        <div><div class="t">${esc(r.title)}</div><div class="nt">${esc(r.note || areaName(r.area))}</div></div>
-        <div class="days">${DAYS.map((d, i) => `<b class="${(r.days || []).includes(i) ? 'on' : ''}">${d[0]}</b>`).join('')}</div>
-        <span class="chip"><span class="dot"></span>${esc(areaName(r.area))}</span>
-      </div>`).join('') : '<div class="empty">No routine blocks. Add one or reset to the default schedule.</div>'}</div>`;
-  const edit = r => openModal({
-    title: r ? 'Edit routine block' : 'New routine block',
-    fields: [
-      { k: 'title', label: 'What', required: true, autofocus: true },
-      { k: 'area', label: 'Area', type: 'area' },
-      { k: 'start', label: 'From', type: 'time', min: S.settings.dayStart * 60, max: S.settings.dayEnd * 60 - 5, half: true, linkEnd: 'end' },
-      { k: 'end', label: 'To', type: 'time', min: S.settings.dayStart * 60 + 5, max: S.settings.dayEnd * 60, half: true },
-      { k: 'days', label: 'Days', type: 'days' },
-      { k: 'note', label: 'Note', type: 'textarea' },
-    ],
-    values: r ? { ...r, start: toMin(r.start), end: toMin(r.end) } : { area: S.areas[0].id, start: 9 * 60, end: 10 * 60, days: [0, 1, 2, 3, 4, 5, 6] },
-    onSave: x => {
-      if (x.end <= x.start) x.end = x.start + 30;
-      const rec = { title: x.title, area: x.area, start: fromMin(x.start), end: fromMin(x.end), days: x.days, note: x.note };
-      if (r) Object.assign(r, rec); else S.routine.push({ id: uid(), ...rec });
-      save(); render();
-    },
-    onDelete: r ? () => { S.routine = S.routine.filter(x => x !== r); save(); render(); } : null,
-  });
-  $('#addRoutine').onclick = () => edit(null);
-  $$('.routine-item', v).forEach(el => el.onclick = () => edit(S.routine.find(r => r.id === el.dataset.id)));
-  $('#applyToday').onclick = () => { UI.date = todayKey(); UI.view = 'today'; render(); setTimeout(() => $('#applyRoutine')?.click(), 50); };
-  $('#resetRoutine').onclick = async () => { if (await confirmModal('Reset routine', 'Replace your routine with the default schedule (park, paper, badminton, office, syncs, content)?', { label: 'Reset' })) { S.routine = defaultRoutine(); save(); render(); } };
-}
-
-/* ---------------- Focus board ---------------- */
-function renderBoard(v) {
-  const open = S.tasks.filter(t => !t.done);
-  const doneWeek = tasksDoneIn(weekKeys()), doneToday = tasksDoneIn([todayKey()]);
-  const total = S.tasks.length, done = S.tasks.filter(t => t.done).length;
-  const due = t => { if (!t.due) return ''; const cls = t.due < todayKey() ? 'over' : t.due === todayKey() ? 'today' : ''; return `<span class="due ${cls}">${t.due === todayKey() ? 'Due today' : t.due < todayKey() ? 'Overdue · ' + fmtShort(parseKey(t.due)) : 'Due ' + fmtShort(parseKey(t.due))}</span>`; };
-  v.innerHTML = `
-    <div class="view-head">
-      <div><h1>Focus Board</h1><p class="sub">Four blocks. Drag tasks up, down or across blocks as priorities shift.</p></div>
-      <div class="actions"><label class="check"><input type="checkbox" id="showDone" ${UI.showDone ? 'checked' : ''}> Show completed</label><button class="btn primary" id="addTask">${ICONS.plus} Task</button></div>
-    </div>
-    <div class="tiles">
-      <div class="tile"><div class="lbl">Open</div><div class="val">${open.length}</div><div class="delta">${open.filter(t => t.q === 'vital').length} very important</div></div>
-      <div class="tile"><div class="lbl">Done today</div><div class="val">${doneToday}</div></div>
-      <div class="tile"><div class="lbl">Done this week</div><div class="val">${doneWeek}</div></div>
-      <div class="tile"><div class="lbl">Overall</div><div class="val">${pct(done, total)}<small>%</small></div><div class="delta">${done} of ${total} tasks</div></div>
-    </div>
-    <div class="board">${QUADS.map(q => {
-      const all = S.tasks.filter(t => t.q === q.id); const dn = all.filter(t => t.done).length;
-      const list = quadList(q.id, UI.showDone);
-      return `<div class="quad" data-q="${q.id}" style="--qc:${q.color}">
-        <div class="quad-head"><h3>${q.name}</h3><span class="cnt">${dn}/${all.length}</span></div>
-        <div class="desc">${q.desc}</div>
-        <div class="progress"><i style="width:${pct(dn, all.length)}%"></i></div>
-        <form class="quad-add"><input class="input" placeholder="Add a task and press Enter" data-add="${q.id}"></form>
-        <div class="tasks">${list.map(t => `<div class="task ${t.done ? 'done' : ''}" draggable="true" data-id="${t.id}">
-          <input type="checkbox" ${t.done ? 'checked' : ''}><div><div class="t">${esc(t.title)}</div>
-          <div class="meta"><span class="chip"><span class="dot" style="--c:${areaColor(t.area)}"></span>${esc(areaName(t.area))}</span>${due(t)}<span class="chip time" title="Focus time spent / estimate">⏱ <span data-timer-spent="task:${t.id}">${fmtDur(spentOn('task', t.id))}</span> / ${fmtDur(t.estimate || S.settings.focusMin)}</span></div>${t.note ? `<div class="nt">${esc(t.note)}</div>` : ''}</div>
-          <span class="side">${timerButton('task', t)}<span class="mv"><button class="btn ghost icon sm" data-mv="top" title="Move to top">&#8648;</button><button class="btn ghost icon sm" data-mv="up" title="Move up">&#8593;</button><button class="btn ghost icon sm" data-mv="down" title="Move down">&#8595;</button><button class="btn ghost icon sm" data-mv="bottom" title="Move to bottom">&#8650;</button></span></span></div>`).join('') || '<div class="empty small">Nothing here</div>'}</div>
-      </div>`; }).join('')}</div>`;
-  const edit = (t, q) => openModal({
-    title: t ? 'Edit task' : 'New task',
-    fields: [
-      { k: 'title', label: 'Task', required: true, autofocus: true },
-      { k: 'q', label: 'Block', type: 'select', options: QUADS.map(q => ({ v: q.id, l: q.name })), half: true },
-      { k: 'area', label: 'Area', type: 'area', half: true },
-      { k: 'due', label: 'Due date', type: 'date', half: true },
-      { k: 'estimate', label: 'Focus timer length (minutes)', type: 'number', min: 5, step: 5, half: true },
-      { k: 'note', label: 'Notes', type: 'textarea', placeholder: 'Context, links, sub-steps…' },
-      { k: 'done', label: 'Done', type: 'checkbox' },
-    ],
-    values: t ? { ...t, estimate: t.estimate || S.settings.focusMin } : { q: q || 'vital', area: S.areas[0].id, due: '', note: '', done: false, estimate: S.settings.focusMin },
-    onSave: x => {
-      if (t) { if (x.done && !t.done) t.doneAt = Date.now(); if (!x.done) t.doneAt = null; Object.assign(t, x); }
-      else S.tasks.push({ id: uid(), createdAt: Date.now(), doneAt: x.done ? Date.now() : null, order: Date.now(), ...x });
-      save(); render();
-    },
-    onDelete: t ? () => { S.tasks = S.tasks.filter(x => x !== t); save(); render(); } : null,
-  });
-  $('#addTask').onclick = () => edit(null);
-  $('#showDone').onchange = e => { UI.showDone = e.target.checked; render(); };
-  $$('.quad-add', v).forEach(f => f.onsubmit = e => { e.preventDefault(); const inp = $('input', f); const title = inp.value.trim(); if (!title) return; S.tasks.push({ id: uid(), title, q: inp.dataset.add, area: S.areas[0].id, done: false, createdAt: Date.now(), order: Date.now(), due: '', note: '' }); save(); render(); setTimeout(() => $(`[data-add="${inp.dataset.add}"]`)?.focus(), 0); });
-  $$('.task', v).forEach(el => {
-    const t = S.tasks.find(x => x.id === el.dataset.id);
-    $('input', el).onclick = e => { e.stopPropagation(); t.done = e.target.checked; t.doneAt = t.done ? Date.now() : null; save(); render(); };
-    el.onclick = e => { if (e.target.closest('[data-mv], [data-timer]')) return; edit(t); };
-    $$('[data-mv]', el).forEach(b => b.onclick = e => {
-      e.stopPropagation();
-      const list = quadList(t.q, UI.showDone); const i = list.indexOf(t);
-      const to = { top: 0, up: i - 1, down: i + 1, bottom: list.length - 1 }[b.dataset.mv];
-      if (to !== i) moveTask(t, t.q, to);
-    });
-    el.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', 'task:' + t.id); e.dataTransfer.effectAllowed = 'move'; el.classList.add('dragging'); });
-    el.addEventListener('dragend', () => { el.classList.remove('dragging'); clearDrop(); });
-    el.addEventListener('dragover', e => {
-      e.preventDefault(); const r = el.getBoundingClientRect(); const before = e.clientY < r.top + r.height / 2;
-      if (UI.drop?.id !== t.id || UI.drop.before !== before) { clearDrop(); UI.drop = { id: t.id, before }; el.classList.add(before ? 'drop-before' : 'drop-after'); }
-    });
-  });
-  const clearDrop = () => { UI.drop = null; $$('.task.drop-before, .task.drop-after', v).forEach(x => x.classList.remove('drop-before', 'drop-after')); };
-  $$('.quad', v).forEach(q => {
-    q.addEventListener('dragover', e => { e.preventDefault(); q.classList.add('drag-over'); if (!e.target.closest('.task')) clearDrop(); });
-    q.addEventListener('dragleave', e => { if (!q.contains(e.relatedTarget)) { q.classList.remove('drag-over'); clearDrop(); } });
-    q.addEventListener('drop', e => {
-      e.preventDefault(); q.classList.remove('drag-over');
-      const d = e.dataTransfer.getData('text/plain'); if (!d.startsWith('task:')) return clearDrop();
-      const t = S.tasks.find(x => x.id === d.slice(5)); if (!t) return clearDrop();
-      const target = q.dataset.q; const list = quadList(target, UI.showDone).filter(x => x !== t);
-      let index = list.length;
-      if (UI.drop) { const i = list.findIndex(x => x.id === UI.drop.id); if (i >= 0) index = i + (UI.drop.before ? 0 : 1); }
-      clearDrop(); moveTask(t, target, index);
-    });
-  });
-}
-
 /* ---------------- Timer view ---------------- */
 function renderTimer(v) {
   const t = S.timer, st = S.settings;
@@ -857,13 +737,13 @@ function renderTimer(v) {
   const activeLearn = S.learning.filter(l => l.status !== 'done');
   const sel = t ? `${t.kind}:${t.id}` : (UI.timerRef || '');
   const options = `<option value="">Free focus (no task)</option>
-    <optgroup label="Focus board">${openTasks.map(x => `<option value="task:${x.id}" ${sel === 'task:' + x.id ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}</optgroup>
+    ${S.lanes.map(l => { const ts = openTasks.filter(x => x.lane === l.id); return ts.length ? `<optgroup label="${esc(l.name)}">${ts.map(x => `<option value="task:${x.id}" ${sel === 'task:' + x.id ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}</optgroup>` : ''; }).join('')}
     <optgroup label="Learning">${activeLearn.map(x => `<option value="learn:${x.id}" ${sel === 'learn:' + x.id ? 'selected' : ''}>${esc(x.title)}</option>`).join('')}</optgroup>`;
   const prog = t ? clamp(Timer.elapsedMs(t) / (t.minutes * 60000), 0, 1) : 0;
   const blocks = Math.floor(fT / st.focusMin);
   v.innerHTML = `
     <div class="view-head">
-      <div><h1>Timer</h1><p class="sub">Work in ${st.focusMin}-minute focus blocks with a ${st.breakMin}-minute break after each. Every session is logged against its task.</p></div>
+      <div><h1>Timer</h1><p class="sub">${st.focusMin}-minute focus blocks. When one ends you choose: a ${st.breakMin}-minute break, or skip it and keep going. Every session is logged against its task and track.</p></div>
       <div class="actions">
         <div class="seg" title="Focus length">${[25, 45, 50, 90].map(m => `<button class="${st.focusMin === m ? 'on' : ''}" data-f="${m}">${m}m focus</button>`).join('')}</div>
         <div class="seg" title="Break length">${[5, 10, 15].map(m => `<button class="${st.breakMin === m ? 'on' : ''}" data-b="${m}">${m}m break</button>`).join('')}</div>
@@ -872,14 +752,15 @@ function renderTimer(v) {
     <div class="timer-grid">
       <div class="card timer-card ${t ? t.mode : 'idle'} ${t && t.pausedAt ? 'paused' : ''}">
         <div class="ring"><svg viewBox="0 0 220 220"><circle class="bg" cx="110" cy="110" r="100"/><circle class="fg" id="ringFg" cx="110" cy="110" r="100" stroke-dasharray="${RING_C}" stroke-dashoffset="${RING_C * (1 - prog)}"/></svg>
-          <div class="ring-inner"><div class="mode">${t ? (t.mode === 'focus' ? 'Focus' : 'Break') + (t.pausedAt ? ' · paused' : '') : 'Ready'}</div><div class="clock" data-timer-display data-idle="${fmtClock(st.focusMin * 60000)}">${t ? fmtClock(Timer.remainingMs(t)) : fmtClock(st.focusMin * 60000)}</div><div class="who">${t ? esc(t.title) : 'Pick something to work on'}</div></div></div>
+          <div class="ring-inner"><div class="mode">${!t ? 'Ready' : t.queued ? (t.mode === 'break' ? '✓ Focus done · break?' : 'Next focus block') : (t.mode === 'focus' ? 'Focus' : 'Break') + (t.pausedAt ? ' · paused' : '')}</div><div class="clock" data-timer-display data-idle="${fmtClock(st.focusMin * 60000)}">${t ? fmtClock(Timer.remainingMs(t)) : fmtClock(st.focusMin * 60000)}</div><div class="who">${t ? esc(t.title) : 'Pick something to work on'}</div></div></div>
         <div class="timer-controls">
           ${!t ? `<button class="btn primary" id="tStart">${ICONS.play} Start focus</button><button class="btn" id="tBreak">Start a break</button>`
+            : t.queued && t.mode === 'break' ? `<button class="btn primary" id="tResume">☕ Take ${t.minutes}-min break</button><button class="btn primary" id="tSkipBreak">${ICONS.play} Skip break → focus</button>`
             : t.pausedAt ? `<button class="btn primary" id="tResume">${ICONS.play} ${t.elapsedBefore ? 'Resume' : 'Start ' + t.mode}</button>` : `<button class="btn" id="tPause">${ICONS.pause} Pause</button>`}
-          ${t ? `<button class="btn" id="tRestart" title="Back to the full length, discard this attempt">↺ Restart</button><button class="btn" id="tStop">■ Stop & log</button><button class="btn" id="tSkip">${t.mode === 'focus' ? 'Finish early → break' : 'Skip break'}</button><button class="btn ghost" id="tPlus">+5 min</button>` : ''}
+          ${t && !t.queued ? `<button class="btn" id="tRestart" title="Back to the full length, discard this attempt">↺ Restart</button><button class="btn" id="tStop">■ Stop & log</button>${t.mode === 'focus' ? '<button class="btn" id="tSkip">Finish early → break</button>' : '<button class="btn" id="tSkipBreak">Skip break → focus</button>'}<button class="btn ghost" id="tPlus">+5 min</button>` : t ? '<button class="btn" id="tStop">■ Stop</button>' : ''}
         </div>
         <div class="field" style="margin-top:16px"><label>Working on</label><select class="input" id="tRef">${options}</select></div>
-        <label class="check" style="margin-top:12px"><input type="checkbox" id="tAuto" ${st.autoBreak ? 'checked' : ''}> Start the ${st.breakMin}-minute break automatically when a focus block ends</label>
+        <label class="check" style="margin-top:12px"><input type="checkbox" id="tAuto" ${st.autoBreak ? 'checked' : ''}> Start the ${st.breakMin}-minute break automatically (off: you choose break or skip)</label>
         <label class="check" style="margin-top:6px"><input type="checkbox" id="tNotify" ${st.notify ? 'checked' : ''}> Desktop notification and sound when a block ends</label>
       </div>
       <div style="display:flex;flex-direction:column;gap:14px">
@@ -908,6 +789,7 @@ function renderTimer(v) {
   $('#tStop')?.addEventListener('click', () => { Timer.stop(); toast('Session logged'); });
   $('#tRestart')?.addEventListener('click', () => Timer.restart());
   $('#tSkip')?.addEventListener('click', () => Timer.skip());
+  $('#tSkipBreak')?.addEventListener('click', () => Timer.skipBreak());
   $('#tPlus')?.addEventListener('click', () => Timer.extend(5));
   $('#tAuto').onchange = e => { st.autoBreak = e.target.checked; save(); };
   $('#tNotify').onchange = e => { st.notify = e.target.checked; save(); if (st.notify && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {}); };
@@ -972,15 +854,15 @@ function renderLearn(v) {
     fields: [
       { k: 'title', label: 'Title', required: true, autofocus: true },
       { k: 'type', label: 'Type', type: 'select', options: LEARN_TYPES.map(t => ({ v: t, l: t[0].toUpperCase() + t.slice(1) })), half: true },
-      { k: 'area', label: 'Area', type: 'area', half: true },
+      { k: 'lane', label: 'Track', type: 'select', options: S.lanes.map(x => ({ v: x.id, l: x.name })), half: true },
       { k: 'status', label: 'Status', type: 'select', options: [{ v: 'planned', l: 'Planned' }, { v: 'active', l: 'In progress' }, { v: 'done', l: 'Completed' }], half: true },
       { k: 'link', label: 'Link', type: 'url', placeholder: 'https://', half: true },
       { k: 'items', label: 'Checklist (progress is computed from it)', type: 'checklist' },
       { k: 'progress', label: 'Manual progress (used when there is no checklist)', type: 'range' },
       { k: 'note', label: 'Notes', type: 'textarea', placeholder: 'Key takeaways, where you left off…' },
     ],
-    values: l || { type: 'paper', area: 'learn', status: 'planned', link: '', items: [], progress: 0, note: '' },
-    onSave: x => { if (l) Object.assign(l, x); else S.learning.push({ id: uid(), createdAt: Date.now(), ...x }); save(); render(); },
+    values: l ? { ...l, lane: l.lane || learnLane(l.type) } : { type: 'paper', lane: 'papers', status: 'planned', link: '', items: [], progress: 0, note: '' },
+    onSave: x => { x.area = laneById(x.lane).area; if (l) Object.assign(l, x); else S.learning.push({ id: uid(), createdAt: Date.now(), ...x }); save(); render(); },
     onDelete: l ? () => { S.learning = S.learning.filter(x => x !== l); save(); render(); } : null,
   });
   $('#addLearn').onclick = () => edit(null);
@@ -1015,6 +897,8 @@ function renderStats(v) {
       <div class="tile"><div class="lbl">Focus time</div><div class="val">${fmtDur(Math.round(focusMins(sessionsIn(keys))))}</div>${delta(Math.round(focusMins(sessionsIn(keys))), Math.round(focusMins(sessionsIn(prevKeys))), ' min')}</div>
       <div class="tile"><div class="lbl">Break time</div><div class="val">${fmtDur(Math.round(breakMins(sessionsIn(keys))))}</div><div class="delta">${sessionsIn(keys).filter(x => x.mode === 'focus').length} focus sessions</div></div>
     </div>
+    <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Where you stand · ${label.toLowerCase()}</h3><span class="small muted">actual vs weekly target, scaled to days elapsed</span></div><div id="insights"></div></div>
+    <div class="card" style="margin-bottom:16px"><div class="card-head"><h3>Month sheet</h3><span class="small muted">every day × every track</span></div><div id="monthSheet"></div></div>
     <div class="chart-grid">
       <div class="card span2"><div class="card-head"><h3>Completion trend · ${UI.range === 'day' ? 'last 14 days' : UI.range === 'week' ? 'last 12 weeks' : 'last 12 months'}</h3><button class="btn ghost sm" data-tbl="trend">Table</button></div><div id="chTrend"></div></div>
       <div class="card"><div class="card-head"><h3>Hours done by area · ${label.toLowerCase()}</h3><button class="btn ghost sm" data-tbl="hours">Table</button></div><div id="chHours"></div></div>
@@ -1052,6 +936,8 @@ function renderStats(v) {
   hbarChart($('#chFocusArea'), areaFocus, { table: UI.tables.focusarea, cols: ['Area', 'Focus', ''] });
   const fp = per.map(p => { const ss = sessionsIn(p.keys); return { label: p.label, full: p.full, value: Math.round(focusMins(ss)), sub: `${fmtDur(Math.round(breakMins(ss)))} break` }; });
   vbarChart($('#chFocus'), fp, { table: UI.tables.focus, cols: ['Period', 'Focus min'], tip: p => `${fmtDur(p.value)} focus · ${p.sub}` });
+  renderInsights($('#insights'), keys);
+  renderMonthSheet($('#monthSheet'));
 }
 
 /* ---- chart helpers (hand-rolled SVG) ---- */
@@ -1248,8 +1134,10 @@ function showLock() {
 function migrate() {
   S.settings = { name: '', theme: 'dark', dayStart: 6, dayEnd: 24, autoLock: 15, focusMin: 45, breakMin: 5, autoBreak: true, notify: true, ...S.settings };
   S.learning ||= []; S.activities ||= []; S.tasks ||= []; S.days ||= {}; S.routine ||= []; S.sessions ||= []; S.timer ||= null;
+  migratePlan();
 }
 function enter() {
+  migrate();
   $('#lock').hidden = true; $('#app').hidden = false; UI.date = todayKey(); UI.view = 'today';
   if (S.timer && !S.timer.pausedAt && Timer.remainingMs() <= 0) Timer.complete();
   if (S.timer) startTick();

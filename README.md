@@ -2,12 +2,13 @@
 
 A private, password-locked day planner. One page, no backend, no build step.
 
-- **Today** – a drag-and-drop timeline of your day. Move blocks, resize them, tick them off, add notes.
-- **My Routine** – your default schedule (park, paper, badminton, office, syncs, content). New days are created from it.
-- **Focus Board** – four blocks: Very Important, Important Later, Quick Wins, Someday. Checkboxes, progress, notes, due dates. Drag tasks between blocks or onto the timeline.
-- **Timer** – 45-minute focus blocks with a 5-minute break after each (both adjustable). Start a timer from any task or learning item; every session is logged against it, so you can see time spent per task, per area, per day and per week.
+- **Today** – a drag-and-drop timeline built from weekday and weekend templates, plus Today's mission from the roadmap. Ticking a block ticks its roadmap item.
+- **Roadmap** – a 16-week, day-by-day plan (ML foundations, transformers, an audio sound-event-detection model, LLM pre/post-training, audio LMs, interviews) with levels and XP per skill track.
+- **Day templates** – the weekday and weekend schedules each new day is filled from (Today → Templates).
+- **Focus Board** – one board with a block per track (office, papers, ML theory, courses, LLM, audio build, DSA, system design, career, books, life). Each track opens into four priority blocks. Quick add asks track, priority, timer length and due date up front.
+- **Timer** – 45-minute focus blocks; when one ends you choose a break or Skip break (both lengths adjustable). Start a timer from any task or learning item; every session is logged against it, so you can see time spent per task, per area, per day and per week.
 - **Learning** – courses, papers, articles, books with checklists and progress.
-- **Analytics** – completion trend, hours and completion by area, a consistency heatmap and tasks completed, switchable by day / week / month.
+- **Analytics** – where you stand per track against weekly targets, written insights (biggest gap, most skipped block, best day), a month sheet of every day × every track with CSV export, plus trends.
 - **Settings** – change password, areas, day range, auto-lock, export/import backup.
 
 ## Privacy model
@@ -31,4 +32,6 @@ The Web Crypto API needs a secure context (https, localhost or a local file), wh
 
 - `index.html` – shell and lock screen
 - `styles.css` – design tokens, dark and light themes
-- `app.js` – state, encryption, views, drag and drop, charts
+- `app.js` – state, encryption, Today, timer, learning, analytics charts, settings
+- `plan.js` – tracks, day templates, roadmap engine, levels/XP, Focus Board, insights, month sheet
+- `roadmap-data.js` – the 16-week curriculum (pure data)
